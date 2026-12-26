@@ -1,509 +1,79 @@
-# Sepsis Prediction System v2.0 - LLM-Powered RAG Clinical Decision Support
+# Sepsis-Sentinel
 
-##  Overview
+[![CI](https://github.com/saamiabdulsamad1234/sepsis-rag-cdss/actions/workflows/ci.yml/badge.svg)](https://github.com/saamiabdulsamad1234/sepsis-rag-cdss/actions/workflows/ci.yml)
 
-This is an **experimental** LLM-RAG (Large Language Model - Retrieval Augmented Generation) layer built on top of the sepsis prediction model. It provides intelligent clinical decision support through:
+Two separate parts:
 
--  **AI-powered patient analysis** with step-by-step clinical reasoning
--  **Interactive chat interface** for querying patient data and guidelines
--  **RAG-based guideline retrieval** from Surviving Sepsis Campaign and SOFA scoring
--  **Explainable AI** showing reasoning chains and evidence citations
+1. **Case review demo.** Computes partial SOFA scores in code, retrieves cited guideline notes with vector search, and asks an LLM to discuss an invented case.
+2. **Early-warning model pipeline.** Turns hourly ICU data into features, then trains and evaluates models that predict Sepsis-3 onset within 6 hours.
 
-** DISCLAIMER: This is an experimental educational tool. NOT for clinical use.**
+> **Educational project. Not for clinical use.** All demo patients are invented.
 
----
+**No model results are published here yet.** MIMIC-IV access is restricted, so this repo contains no patient data and no trained model, and the demo shows no sepsis probability.
 
-##  Architecture
-
-```
-sepsis_rag_v2/
- backend/              # FastAPI REST API
-    main.py          # API endpoints
- frontend/            # Streamlit UI
-    app.py          # Interactive dashboard
- rag_engine/          # RAG pipeline core
-    document_loader.py   # PDF/Markdown ingestion
-    vector_store.py      # ChromaDB vector database
-    reasoning.py         # LLM reasoning engine
-    prompts.py          # Clinical prompt templates
-    pipeline.py         # Main RAG orchestrator
- models/              # Pydantic data models
-    schemas.py      # Patient context, predictions, responses
- config/              # Configuration
-    settings.py     # Environment settings
- data/
-    guidelines/     # Clinical guideline documents
-    test_patients/  # Example patient JSONs
- scripts/
-    index_documents.py     # Index clinical guidelines
-    create_test_patients.py # Generate test data
- tests/              # Unit tests
+```mermaid
+flowchart LR
+  subgraph Demo
+    P[Case] --> S[SOFA in code]
+    P --> V[Vector search: Chroma]
+    N[(Cited guideline notes)] --> V
+    S & V --> L[LLM, structured output] --> C[Citation check] --> UI[Streamlit / FastAPI]
+  end
+  subgraph Training
+    H[Hourly ICU table] --> F[Past-only features] --> G[Split by subject]
+    G --> T[Train: LR, XGBoost] --> K[Validation: early stop, calibrate, threshold] --> E[Test once: metrics.json]
+  end
 ```
 
----
-
-##  Quick Start
-
-### 1. Prerequisites
-
-- Python 3.9+
-- OpenAI API key (or Anthropic API key)
-
-### 2. Installation
+## Demo
 
 ```bash
-cd sepsis_rag_v2
+python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
+streamlit run streamlit_app.py
 ```
 
-### 3. Configuration
+SOFA works without keys. For AI features, copy `.env.example` to `.env` and set `OPENAI_API_KEY` and `APP_PASSWORD`.
 
-Create a `.env` file in the project root:
+The HTTP API is `uvicorn sepsis_app.api:app`: `POST /sofa` is open, while `POST /analyze` and `POST /ask` need `API_KEY` set and sent as `X-API-Key`. See `/docs` for schemas.
+
+- Respiration and CNS need PaO2/FiO2 and GCS, so SOFA is reported as "at least N" rather than guessed.
+- Citations the model invents are separated from real ones and shown as a warning.
+- Labs in the wrong unit (platelets of 95000 instead of 95) are rejected.
+
+## Train the model
+
+You need [MIMIC-IV credentialed access](https://physionet.org/content/mimiciv/). Build one row per stay per hour from the [MIMIC code repository](https://github.com/MIT-LCP/mimic-code) derived tables, with the columns listed in [`sepsis_ml/features.py`](sepsis_ml/features.py). That extraction is not included here.
 
 ```bash
-cp .env.template .env
+pip install -r requirements-ml.txt
+python -m sepsis_ml.train hourly.parquet     # writes results/metrics.json
 ```
 
-Edit `.env` and add your API key:
+How leakage is avoided:
 
-```
-OPENAI_API_KEY=sk-your-key-here
-MODEL_NAME=gpt-4-turbo-preview
-EMBEDDING_MODEL=text-embedding-3-small
-```
+- Features use the current and past hours only, and hours at or after onset are dropped. Both are tested.
+- Subjects, not rows, are split 60/20/20.
+- Early stopping, calibration and the alert threshold use validation data. Test data is scored once.
+- Confidence intervals resample subjects.
 
-### 4. Index Clinical Guidelines
+The report includes AUROC, AUPRC, Brier score, confusion matrix, PPV at 80% target sensitivity, a prevalence baseline, and a hash of the input file. Do not commit patient data or trained models; `.gitignore` blocks the usual paths.
+
+## Tests
 
 ```bash
-python scripts/index_documents.py
+pip install -r requirements-dev.txt && pytest -q
 ```
 
-This creates sample clinical guidelines and indexes them into ChromaDB.
+Tests need no keys or patient data. The training tests use synthetic data, so their scores mean nothing clinically.
 
-### 5. Start the Backend
+## Limitations
 
-```bash
-cd backend
-uvicorn main:app --reload --host 0.0.0.0 --port 8000
-```
+- The guideline notes are short paraphrases written for this demo. The Surviving Sepsis Campaign notes cover the **2021** edition, which the [2026 edition](https://doi.org/10.1097/CCM.0000000000007075) replaced.
+- The citation check confirms a cited passage was retrieved, not that it supports the statement.
+- LLM answers have not been evaluated by a clinician.
+- Sepsis-3 onset time in MIMIC is itself an estimate based on cultures, antibiotics and SOFA.
 
-Backend will be available at: `http://localhost:8000`
+## Changes from v2
 
-### 6. Start the Frontend
-
-In a new terminal:
-
-```bash
-streamlit run frontend/app.py
-```
-
-Frontend will open at: `http://localhost:8501`
-
----
-
-##  Usage
-
-### Loading Demo Patients
-
-1. Click **"Load Demo Patient"** in the sidebar
-2. View patient vitals, labs, SOFA score, and model predictions
-
-### Clinical Analysis
-
-1. Navigate to **"Clinical Analysis"** tab
-2. Click **"Generate Clinical Analysis"**
-3. Review:
-   - AI-generated summary
-   - Key findings
-   - Risk factors
-   - Evidence-based recommendations
-   - Step-by-step reasoning
-
-### Chat Assistant
-
-1. Navigate to **"Chat Assistant"** tab
-2. Ask questions like:
-   - "Why is this patient high risk?"
-   - "What antibiotics should I consider?"
-   - "Explain the SOFA score components"
-   - "What are the next steps for management?"
-3. View retrieved guidelines and reasoning steps
-
----
-
-##  API Endpoints
-
-### Health Check
-```bash
-GET /health
-```
-
-Response:
-```json
-{
-  "status": "healthy",
-  "vector_store": "connected",
-  "documents_loaded": 25
-}
-```
-
-### Analyze Patient
-```bash
-POST /analyze_patient
-```
-
-Request:
-```json
-{
-  "patient_context": {
-    "patient_id": "PT-001",
-    "vitals": {...},
-    "labs": {...},
-    "sofa_score": {...},
-    "model_prediction": {...}
-  }
-}
-```
-
-Response:
-```json
-{
-  "summary": "Patient presents with...",
-  "key_findings": [...],
-  "risk_factors": [...],
-  "recommendations": [...],
-  "urgency_level": "HIGH",
-  "reasoning": "..."
-}
-```
-
-### Chat
-```bash
-POST /chat
-```
-
-Request:
-```json
-{
-  "patient_context": {...},
-  "question": "Why is lactate elevated?",
-  "chat_history": []
-}
-```
-
-Response:
-```json
-{
-  "answer": "Elevated lactate suggests...",
-  "retrieved_documents": [...],
-  "reasoning_chain": [...],
-  "confidence": 0.85,
-  "citations": ["Surviving Sepsis Campaign 2021"]
-}
-```
-
----
-
-##  Testing with Sample Data
-
-### Create Test Patients
-
-```bash
-python scripts/create_test_patients.py
-```
-
-This generates 3 test patients:
-- **PT-HIGH-001**: High-risk sepsis with pneumonia
-- **PT-MODERATE-002**: Moderate-risk UTI
-- **PT-CRITICAL-003**: Critical septic shock
-
-### Load Patient Data
-
-```python
-import json
-
-with open('data/test_patients/PT-HIGH-001.json', 'r') as f:
-    patient = json.load(f)
-```
-
----
-
-##  How RAG Works
-
-### 1. Document Ingestion
-- Clinical guidelines (Surviving Sepsis, SOFA criteria, etc.) are loaded
-- Text is chunked into semantic segments
-- Each chunk is embedded using OpenAI embeddings
-- Embeddings stored in ChromaDB vector database
-
-### 2. Query Processing
-- User asks a question about a patient
-- Question + patient context → search query
-- Top-k most relevant guideline chunks retrieved
-
-### 3. LLM Reasoning
-- Patient summary + retrieved guidelines + question → prompt
-- LLM generates response with clinical reasoning
-- Response includes:
-  - Direct answer
-  - Step-by-step reasoning chain
-  - Citations to source guidelines
-  - Confidence score
-
-### 4. Response Enhancement
-- Reasoning steps extracted
-- Citations mapped to source documents
-- Confidence calculated based on language patterns
-
----
-
-##  Included Clinical Guidelines
-
-1. **Surviving Sepsis Campaign 2021**
-   - Initial resuscitation protocols
-   - Antimicrobial therapy timing
-   - Fluid management strategies
-   - Vasopressor recommendations
-
-2. **SOFA Score Criteria**
-   - Component breakdown (respiration, coagulation, liver, cardiovascular, CNS, renal)
-   - Scoring thresholds
-   - Mortality correlation
-
-3. **qSOFA Quick Reference**
-   - Bedside screening criteria
-   - Risk stratification
-
-4. **Sepsis-3 Definitions**
-   - Updated sepsis/septic shock criteria
-   - Biomarker interpretation (lactate, procalcitonin)
-
-5. **Antibiotic Selection Guide**
-   - Empiric therapy by infection source
-   - De-escalation strategies
-   - Resistance patterns
-
-6. **Fluid Management**
-   - Initial resuscitation volumes
-   - Crystalloid vs colloid selection
-   - Fluid responsiveness assessment
-
----
-
-##  Configuration Options
-
-### `config/settings.py`
-
-```python
-model_name = "gpt-4-turbo-preview"  # LLM model
-embedding_model = "text-embedding-3-small"  # Embedding model
-max_tokens = 2048  # Max response length
-temperature = 0.3  # LLM temperature (0-1)
-chunk_size = 1000  # Document chunk size
-chunk_overlap = 200  # Overlap between chunks
-top_k_results = 5  # Number of documents to retrieve
-```
-
----
-
-##  Advanced Usage
-
-### Custom Guidelines
-
-Add your own clinical documents:
-
-```bash
-# Add PDF, Markdown, or text files to:
-data/guidelines/
-
-# Re-index:
-python scripts/index_documents.py
-```
-
-### Using Anthropic Claude
-
-Set in `.env`:
-
-```
-ANTHROPIC_API_KEY=sk-ant-your-key
-```
-
-Update `backend/main.py`:
-
-```python
-rag_pipeline = RAGPipeline(provider="anthropic")
-```
-
-### Adjusting Retrieval
-
-For more comprehensive retrieval:
-
-```python
-# In config/settings.py
-top_k_results = 10  # Retrieve more documents
-chunk_size = 500  # Smaller chunks for precision
-```
-
----
-
-##  Integration with Jupyter Notebook
-
-### Export Patient from Notebook
-
-```python
-# In your sepsis prediction notebook:
-import json
-
-patient_data = {
-    "patient_id": "PT-001",
-    "vitals": {
-        "heart_rate": float(hr_value),
-        "systolic_bp": float(sbp_value),
-        # ... other vitals
-    },
-    "labs": {
-        "lactate": float(lactate_value),
-        # ... other labs
-    },
-    "sofa_score": {
-        "total": int(sofa_total),
-        # ... SOFA components
-    },
-    "model_prediction": {
-        "sepsis_probability": float(model.predict_proba(X)[0][1]),
-        "risk_level": risk_tier,
-        "confidence": float(confidence_score)
-    }
-}
-
-with open('patient_export.json', 'w') as f:
-    json.dump(patient_data, f, indent=2)
-```
-
-### Query from API
-
-```python
-import requests
-
-response = requests.post(
-    'http://localhost:8000/analyze_patient',
-    json={'patient_context': patient_data}
-)
-
-analysis = response.json()
-print(analysis['summary'])
-print(analysis['recommendations'])
-```
-
----
-
-##  Performance Considerations
-
-### Latency
-- Document retrieval: ~100-200ms
-- LLM generation: ~2-5 seconds
-- Total response time: ~3-7 seconds
-
-### Costs (OpenAI)
-- Embedding (one-time indexing): ~$0.01 for 50 pages
-- GPT-4 Turbo query: ~$0.03-0.10 per analysis
-- Daily usage (20 queries): ~$0.60-2.00
-
-### Optimization
-- Cache embeddings (done automatically)
-- Use GPT-3.5-turbo for lower cost
-- Reduce `top_k_results` for faster retrieval
-
----
-
-##  Safety & Limitations
-
-###  Critical Warnings
-
-1. **Not for Clinical Use**: This is an experimental educational tool
-2. **Requires Validation**: All outputs must be verified by qualified clinicians
-3. **Hallucination Risk**: LLMs can generate plausible but incorrect information
-4. **No Liability**: Not approved or validated for patient care
-
-### Known Limitations
-
-- LLM knowledge cutoff (training data may be outdated)
-- Potential for hallucinations or incorrect guidelines
-- Limited to indexed documents
-- No real-time critical alerts
-- Requires internet connection for API calls
-
-### Recommended Safeguards
-
-1. Always cross-reference with primary sources
-2. Use only as a supplementary reference tool
-3. Maintain human oversight for all decisions
-4. Log all interactions for review
-5. Regular validation against current guidelines
-
----
-
-##  Running Tests
-
-```bash
-pytest tests/ -v
-```
-
----
-
-##  Development Roadmap
-
-### Future Enhancements
-
-- [ ] Multi-modal input (imaging, waveforms)
-- [ ] Real-time monitoring integration
-- [ ] Custom fine-tuned models
-- [ ] Audit logging and compliance tracking
-- [ ] Multi-language support
-- [ ] Mobile application
-- [ ] Integration with EHR systems
-
----
-
-##  Contributing
-
-This is an educational project. Contributions welcome for:
-
-- Additional clinical guidelines
-- Improved prompt engineering
-- Better evaluation metrics
-- Documentation improvements
-
----
-
-##  License
-
-Educational use only. Not for clinical deployment.
-
----
-
-##  Acknowledgments
-
-- **Surviving Sepsis Campaign** for clinical guidelines
-- **Anthropic** and **OpenAI** for LLM APIs
-- **ChromaDB** for vector storage
-- **LangChain** for RAG framework
-
----
-
-##  Contact
-
-For questions or feedback on this educational project, please open an issue.
-
----
-
-##  Related Links
-
-- [Surviving Sepsis Campaign](https://www.sccm.org/SurvivingSepsisCampaign)
-- [SOFA Score Calculator](https://www.mdcalc.com/sofa-sequential-organ-failure-assessment-score)
-- [OpenAI API Documentation](https://platform.openai.com/docs)
-- [LangChain Documentation](https://python.langchain.com/)
-
----
-
-**Remember: This tool is for educational purposes only. Always consult qualified healthcare professionals for patient care decisions.**
+v2 displayed typed-in sepsis probabilities as model output, its Streamlit AI features failed with type errors, and its guideline text misstated several 2021 recommendations. Those parts were replaced.
