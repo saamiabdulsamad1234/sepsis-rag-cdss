@@ -1,35 +1,15 @@
-# Python
 __pycache__/
-*.py[cod]
-*.pyo
-*.egg-info/
-dist/
-build/
-*.egg
-
-# Virtual environment
-venv/
-env/
+*.pyc
 .venv/
-
-# Environment & secrets (DO NOT COMMIT)
+venv/
 .env
-rag_engine/.env
 .streamlit/secrets.toml
-
-# Data (regenerated at runtime)
-data/chroma_db/
-data/guidelines/
-data/test_patients/
-data/mimic_patients/
-backend/data/
-
-# IDE
-.vscode/
-.idea/
-*.swp
-*.swo
+.pytest_cache/
+.ruff_cache/
 .DS_Store
 
-# Logs
-*.log
+# Patient-level data and models trained on it must never be committed
+/data/
+/artifacts/
+*.parquet
+*.csv
